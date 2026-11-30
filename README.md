@@ -1,8 +1,10 @@
 # Scene Gallery Sync
 
 A small [Home Assistant](https://www.home-assistant.io) integration that keeps the preset pictures
-of [Scene Studio](https://github.com/andrejem/scene-studio)'s saved scenes where a Tessera
-**Scene gallery** tile finds them, with nothing to run by hand.
+of [Scene Studio](https://github.com/andrejem/scene-studio)'s saved scenes where a
+[Tessera](https://github.com/MaxGramser/homeassistant_espscreen) screen finds them, with nothing to
+run by hand: it fills the picture folder of the
+[**Scene gallery** tile](https://github.com/CalidrisAlba/tessera-scene-studio-gallery).
 
 Tessera screens may only show pictures Home Assistant itself serves (`/local/`, `/api/image/serve/`,
 `/api/image_proxy/`) and refuse Scene Studio's own addresses. This integration copies each saved
@@ -13,8 +15,8 @@ scene's preset picture to
 ```
 
 (the tile's *Picture folder* option says the same `<folder>`, `scene-gallery` by default), so the
-tile shows it at `/local/<folder>/<scene>.jpeg`. The companion Tessera plugin lives at
-[CalidrisAlba/tessera-scene-studio-gallery](https://github.com/CalidrisAlba/tessera-scene-studio-gallery).
+[Scene gallery tile](https://github.com/CalidrisAlba/tessera-scene-studio-gallery) shows it at
+`/local/<folder>/<scene>.jpeg`.
 
 ## What it does
 
@@ -49,6 +51,14 @@ shell.
 
 `test/test_sync.py` exercises the copy logic against a made-up config directory, with Home
 Assistant and Pillow stubbed, so it runs anywhere: `python3 test/test_sync.py`.
+
+## With thanks
+
+This integration only stands on the work of others:
+[Tessera](https://github.com/MaxGramser/homeassistant_espscreen) by
+[MaxGramser](https://github.com/MaxGramser), and
+[Scene Studio](https://github.com/andrejem/scene-studio) by
+[andrejem](https://github.com/andrejem). Thank you both.
 
 ## License
 
