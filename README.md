@@ -32,15 +32,16 @@ to agree with the tile's *Picture folder* option, that is all.
 
 ## Set up
 
-**With HACS** (the repository has to be public): HACS → three dots at the top right → *Custom
-repositories*, add this repository's URL, category *Integration*. Then search for "Scene Gallery
-Sync" and download it.
+1. In HACS: the three dots at the top right → *Custom repositories*, add
+   `https://github.com/CalidrisAlba/tessera-scene-studio-gallery-sync`, category *Integration*.
+   Then search for "Scene Gallery Sync" and download it.
+2. Restart Home Assistant.
+3. Settings → Devices & services → *Add integration* → **Scene Gallery Sync**. The only setting
+   is the folder under `www/`; keep the default unless you changed the tile's *Picture folder*
+   option.
 
-**By hand**: copy `custom_components/scene_gallery_sync/` to `<config>/custom_components/`.
-
-Restart Home Assistant, then Settings → Devices & services → *Add integration* → **Scene Gallery
-Sync**. The only setting is the folder under `www/`; keep the default unless you changed the
-tile's *Picture folder* option.
+Without HACS: copy `custom_components/scene_gallery_sync/` to `<config>/custom_components/`,
+restart Home Assistant, and continue at step 3.
 
 For a sync without Home Assistant running (a new installation, offline) the plugin's repository
 also carries the standalone script `scripts/sync_scene_images.py`, which does the same from a
