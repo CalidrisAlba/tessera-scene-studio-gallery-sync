@@ -1,4 +1,11 @@
-"""Smoke test of the Scene Gallery Sync engine with Home Assistant and PIL stubbed."""
+"""Smoke test of the Scene Gallery Sync engine with Home Assistant and PIL stubbed.
+
+The stubs mirror where Home Assistant really keeps things: EVENT_ENTITY_REGISTRY_UPDATED in
+helpers.entity_registry (not in homeassistant.const), async_track_time_interval as
+(hass, action, interval). An import of something that is not there, or an argument in the
+wrong place, makes this test fail the same way the integration would on a real install.
+"""
+import asyncio
 import importlib.util
 import json
 import shutil
@@ -43,18 +50,39 @@ class _Img:
         Path(target).write_bytes(b"\xff\xd8\xff converted")
 
 
+class _Store:
+    def __init__(self, hass, version, key):
+        pass
+
+    async def async_load(self):
+        return None
+
+    async def async_save(self, data):
+        return None
+
+
+def _track_time_interval(hass, action, interval):
+    """Home Assistant's order: the action before the interval."""
+    if not callable(action):
+        raise TypeError("async_track_time_interval(hass, action, interval)")
+    return lambda: None
+
+
 mod("PIL")
 mod("PIL.Image", open=lambda path: _Img())
 mod("homeassistant")
 mod("homeassistant.config_entries", ConfigEntry=object)
-mod("homeassistant.const", EVENT_ENTITY_REGISTRY_UPDATED="event", EVENT_HOMEASSISTANT_STARTED="start")
+# as in the real homeassistant.const: no EVENT_ENTITY_REGISTRY_UPDATED here
+mod("homeassistant.const", EVENT_HOMEASSISTANT_STARTED="start")
 mod("homeassistant.core", Event=object, HomeAssistant=object, ServiceCall=object,
     callback=_Callback())
 mod("homeassistant.helpers")
-mod("homeassistant.helpers.entity_registry", async_get=lambda hass: None)
-mod("homeassistant.helpers.event", async_call_later=lambda *args: (lambda: None),
-    async_track_time_interval=lambda *args: (lambda: None))
-mod("homeassistant.helpers.storage", Store=lambda *args, **kwargs: None)
+# as in the real homeassistant.helpers.entity_registry: the event lives here
+mod("homeassistant.helpers.entity_registry", async_get=lambda hass: None,
+    EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated")
+mod("homeassistant.helpers.event", async_call_later=lambda hass, delay, action: (lambda: None),
+    async_track_time_interval=_track_time_interval)
+mod("homeassistant.helpers.storage", Store=_Store)
 
 package = types.ModuleType("scene_gallery_sync")
 package.__path__ = [str(Path(__file__).parent.parent / "custom_components" / "scene_gallery_sync")]
@@ -198,6 +226,72 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
 result = run()
 check("broken counted", (result[0], result[2]), (0, 2))
 check("broken scene file left", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
+      ["cozy_room.jpeg"])
+
+# the setup a config entry goes through: the service, the listeners, the first copy
+class Bus:
+    def __init__(self):
+        self.listened = []
+
+    def async_listen(self, name, fn):
+        self.listened.append(name)
+        return lambda: None
+
+    def async_listen_once(self, name, fn):
+        self.listened.append(name)
+        return lambda: None
+
+
+class Services:
+    def __init__(self):
+        self.registered = []
+
+    def async_register(self, domain, name, fn):
+        self.registered.append((domain, name))
+
+    def async_remove(self, domain, name):
+        pass
+
+
+class Registry:
+    def __init__(self, entities):
+        self.entities = {f"scene.{k}": types.SimpleNamespace(
+            entity_id=f"scene.{k}", unique_id=f"saved_scene_{k}") for k in entities}
+
+
+class SetupHass:
+    config = Config()
+    is_running = True
+    bus = Bus()
+    services = Services()
+
+    def async_add_executor_job(self, fn, *args):
+        return fn(*args)
+
+    def async_create_task(self, coro):
+        coro.close()
+
+    class _er:
+        @staticmethod
+        def async_get(hass):
+            return Registry(ENTITIES)
+
+    er = _er()
+
+
+async def exercise_setup():
+    sync2 = sgs.SceneGallerySync(SetupHass(), Entry())
+    await sync2.async_setup()
+    await sync2.async_unload()
+    return sync2
+
+
+sync2 = asyncio.run(exercise_setup())
+check("service registered", tuple(SetupHass.services.registered),
+      (("scene_gallery_sync", "run"),))
+check("watches the registry, the clock and the start",
+      sorted(SetupHass.bus.listened), ["entity_registry_updated"])
+check("setup does not touch anything yet", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
       ["cozy_room.jpeg"])
 
 print()

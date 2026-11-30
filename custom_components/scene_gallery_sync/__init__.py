@@ -17,14 +17,14 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_ENTITY_REGISTRY_UPDATED, EVENT_HOMEASSISTANT_STARTED
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
@@ -137,7 +137,7 @@ class SceneGallerySync:
         self.hass.services.async_register(DOMAIN, "run", self._service)
         self._unsubscribe = [
             self.hass.bus.async_listen(EVENT_ENTITY_REGISTRY_UPDATED, self._entity_changed),
-            async_track_time_interval(self.hass, POLL, self._tick),
+            async_track_time_interval(self.hass, self._tick, POLL),
         ]
         if self.hass.is_running:
             self._schedule(0)
