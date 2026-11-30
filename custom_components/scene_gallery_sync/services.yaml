@@ -1,0 +1,5 @@
+run:
+  name: Run
+  description: >-
+    Copies the preset pictures of Scene Studio's saved scenes to www/ at once, instead of
+    waiting for the next change.

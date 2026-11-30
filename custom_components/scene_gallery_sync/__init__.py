@@ -1,0 +1,328 @@
+"""Scene Gallery Sync: copies Scene Studio's preset pictures to Home Assistant's /local/ folder.
+
+The Tessera "Scene gallery" tile shows a room's scenes as keys with their pictures, but a screen
+may only show pictures Home Assistant itself serves (/local/, /api/image/serve/, /api/image_proxy/)
+and refuses Scene Studio's own addresses (/api/scene_studio/...). This integration puts each saved
+scene's preset picture where the tile finds it:
+
+    <config>/www/<folder>/<object id>.jpeg
+
+The pictures are copied when Home Assistant starts, when a scene entity is added or removed, and
+about once a minute after Scene Studio's files change, so nothing has to be run by hand. The
+`scene_gallery_sync.run` service copies again at once. Only files this integration wrote are
+ever removed again (when their scene is gone or renamed, or the folder changes).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import timedelta
+from pathlib import Path
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_ENTITY_REGISTRY_UPDATED, EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.storage import Store
+
+from .const import DEFAULT_FOLDER, DOMAIN, FOLDER_OK
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+POLL = timedelta(seconds=60)  # a look at Scene Studio's files, only their timestamps
+DEBOUNCE = 10.0               # seconds a burst of changes waits to become one copy
+MAX_SIDE = 640                # pixels; a screen asks for a key-sized picture, larger buys nothing
+JPEG_MAGIC = b"\xff\xd8\xff"
+SCENE_PREFIX = "saved_scene_"
+
+# The files whose change means a scene's picture may have changed.
+WATCHED = (
+    ".storage/scene_studio.saved_scenes",
+    "custom_components/scene_studio/presets.json",
+    "custom_components/scene_studio/userdata/custom/presets.json",
+)
+
+
+def _read_json(path: Path):
+    """A JSON file read, or None when there is none or it cannot be read."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _saved_scenes(config: Path) -> list[dict]:
+    """The saved scenes, from Scene Studio's storage (Home Assistant wraps it in "data")."""
+    storage = _read_json(config / ".storage" / "scene_studio.saved_scenes") or {}
+    data = storage.get("data") if isinstance(storage.get("data"), dict) else storage
+    scenes = data.get("scenes") or []
+    return scenes if isinstance(scenes, list) else []
+
+
+def _preset_images(studio: Path) -> dict[str, str]:
+    """Preset id -> image value, built-in first, custom presets and overrides on top.
+
+    The same order Scene Studio loads them in (file_utils.load_preset_data).
+    """
+    builtin = _read_json(studio / "presets.json") or {}
+    images = {p.get("id"): p.get("img") for p in builtin.get("presets") or [] if p.get("id")}
+    custom = _read_json(studio / "userdata" / "custom" / "presets.json") or {}
+    for preset in custom.get("presets") or []:
+        if preset.get("id"):
+            images[preset["id"]] = preset.get("img")
+    for preset_id, override in (custom.get("overrides") or {}).items():
+        if isinstance(override, dict) and override.get("img"):
+            images[preset_id] = override["img"]
+    return images
+
+
+def _resolve_image(studio: Path, img: str) -> Path | None:
+    """The file of an image value: the panel's user images, then the userdata assets, then the
+    integration's own (Scene Studio looks in the same order, images.py)."""
+    userdata = studio / "userdata" / "custom"
+    if img.startswith("user/"):
+        candidates = (userdata / "assets" / "user" / img[len("user/"):],)
+    else:
+        candidates = (userdata / "assets" / img, studio / "assets" / img)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _write_picture(source: Path, target: Path) -> None:
+    """A picture as a JPEG at the target: copied as it is when it already fits, else converted
+    and brought down to MAX_SIDE (a PNG from the panel, an oversized photo). Without Pillow the
+    bytes go over as they are."""
+    raw = source.read_bytes()
+    try:
+        from PIL import Image
+    except ImportError:
+        target.write_bytes(raw)
+        return
+    if raw[:3] == JPEG_MAGIC:
+        with Image.open(source) as image:
+            if max(image.size) <= MAX_SIDE:
+                target.write_bytes(raw)
+                return
+    with Image.open(source) as image:
+        image = image.convert("RGB")
+        image.thumbnail((MAX_SIDE, MAX_SIDE))
+        image.save(target, "JPEG", quality=85)
+
+
+class SceneGallerySync:
+    """One config entry: watches Scene Studio and keeps the pictures in the tile's folder."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.config = Path(hass.config.config_dir)
+        self.studio = self.config / "custom_components" / "scene_studio"
+        self._store = Store(hass, STORAGE_VERSION, DOMAIN)
+        self._managed: dict[str, dict] = {}  # folder -> {file name: [source mtime, source size]}
+        self._finger: tuple | None = None
+        self._cancel_debounce = None
+        self._unsubscribe: list = []
+
+    # ---- Setup and teardown ----
+
+    async def async_setup(self) -> None:
+        if (data := await self._store.async_load()) and isinstance(data, dict):
+            self._managed = data.get("managed") or {}
+        self.hass.services.async_register(DOMAIN, "run", self._service)
+        self._unsubscribe = [
+            self.hass.bus.async_listen(EVENT_ENTITY_REGISTRY_UPDATED, self._entity_changed),
+            async_track_time_interval(self.hass, POLL, self._tick),
+        ]
+        if self.hass.is_running:
+            self._schedule(0)
+        else:
+            self._unsubscribe.append(
+                self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._started)
+            )
+
+    async def async_unload(self) -> None:
+        self.hass.services.async_remove(DOMAIN, "run")
+        while self._unsubscribe:
+            self._unsubscribe.pop()()
+        if self._cancel_debounce:
+            self._cancel_debounce()
+            self._cancel_debounce = None
+
+    @callback
+    def _started(self, *args) -> None:
+        self._schedule(0)
+
+    @callback
+    def _entity_changed(self, event: Event) -> None:
+        """A scene entity added, renamed or removed: a picture may have to come or go."""
+        if event.data.get("domain") == "scene":
+            self._schedule()
+
+    @callback
+    def _tick(self, *args) -> None:
+        """A look at Scene Studio's files (their timestamps only); a change copies again."""
+        self.hass.async_create_task(self._async_tick())
+
+    async def _async_tick(self) -> None:
+        finger = await self.hass.async_add_executor_job(self._fingerprint)
+        if self._finger is not None and finger != self._finger:
+            self._schedule()
+        self._finger = finger
+
+    def _fingerprint(self) -> tuple:
+        stats = []
+        for name in WATCHED:
+            path = self.config / name
+            try:
+                info = path.stat()
+                stats.append((name, info.st_mtime_ns, info.st_size))
+            except OSError:
+                stats.append((name, None))
+        assets = self.studio / "userdata" / "custom" / "assets"
+        if assets.is_dir():
+            for path in sorted(assets.rglob("*")):
+                if path.is_file():
+                    try:
+                        info = path.stat()
+                        stats.append((str(path.relative_to(self.config)), info.st_mtime_ns, info.st_size))
+                    except OSError:
+                        pass
+        return tuple(stats)
+
+    @callback
+    def _schedule(self, delay: float = DEBOUNCE) -> None:
+        if self._cancel_debounce:
+            self._cancel_debounce()
+        self._cancel_debounce = async_call_later(self.hass, delay, self._run_soon)
+
+    @callback
+    def _run_soon(self, *args) -> None:
+        self._cancel_debounce = None
+        self.hass.async_create_task(self.async_sync())
+
+    async def _service(self, call: ServiceCall) -> None:
+        """The run service: copy at once."""
+        await self.async_sync()
+
+    # ---- The copy ----
+
+    def folder(self) -> str:
+        """The folder under www/, the tile's "Picture folder" option."""
+        for source in (self.entry.options, self.entry.data):
+            if (value := source.get("folder")) and FOLDER_OK.match(str(value).strip()):
+                return str(value).strip()
+        return DEFAULT_FOLDER
+
+    async def async_sync(self) -> None:
+        """One copy, at once: the scenes' entities from the registry, the files in the executor."""
+        registry = er.async_get(self.hass)
+        entities = {
+            entry.unique_id[len(SCENE_PREFIX):]: entry.entity_id
+            for entry in registry.entities.values()
+            if entry.entity_id.startswith("scene.")
+            and (entry.unique_id or "").startswith(SCENE_PREFIX)
+        }
+        copied, unchanged, broken, pruned = await self.hass.async_add_executor_job(
+            self._sync, entities
+        )
+        await self._store.async_save({"managed": self._managed})
+        self._finger = await self.hass.async_add_executor_job(self._fingerprint)
+        if copied or broken or pruned:
+            _LOGGER.info(
+                "copied %d, %d unchanged, %d without a picture, %d removed; the tile finds "
+                "them at /local/%s/<scene>.jpeg",
+                copied, unchanged, broken, pruned, self.folder(),
+            )
+
+    def _sync(self, entities: dict[str, str]) -> tuple[int, int, int, int]:
+        folder = self.folder()
+        target_dir = self.config / "www" / folder
+        scenes = _saved_scenes(self.config)
+        images = _preset_images(self.studio)
+        copied = unchanged = broken = 0
+        # What a folder manages: file name -> the source picture's [mtime, size] it was copied
+        # from, kept in the integration's own storage; a copy of the same source is none.
+        record: dict = self._managed.setdefault(folder, {})
+        wanted: set[str] = set()
+        for scene in scenes:
+            name = scene.get("name") or scene.get("id") or ""
+            entity_id = entities.get(str(scene.get("id") or ""))
+            if not entity_id:
+                _LOGGER.warning("no scene entity for %r; skipped", str(name))
+                broken += 1
+                continue
+            img = images.get(str(scene.get("preset_id") or ""))
+            source = _resolve_image(self.studio, img) if isinstance(img, str) else None
+            if not isinstance(img, str) or source is None:
+                _LOGGER.warning("no picture for %r; the tile shows its name only", str(name))
+                broken += 1
+                continue
+            target = target_dir / (entity_id[len("scene."):] + ".jpeg")
+            wanted.add(target.name)
+            try:
+                info = source.stat()
+                kept = record.get(target.name)
+                if kept == [info.st_mtime_ns, info.st_size] and target.is_file():
+                    unchanged += 1
+                    continue
+                target_dir.mkdir(parents=True, exist_ok=True)
+                _write_picture(source, target)
+                record[target.name] = [info.st_mtime_ns, info.st_size]
+                copied += 1
+            except OSError as err:
+                _LOGGER.warning("could not copy %r: %s", str(name), err)
+                broken += 1
+        pruned = self._prune(folder, target_dir, record, wanted)
+        return copied, unchanged, broken, pruned
+
+    def _prune(self, folder: str, target_dir: Path, record: dict, wanted: set[str]) -> int:
+        """Takes only this integration's own files away: of the folder it manages, the ones no
+        scene wants any more, and all of a folder it was told to leave (a changed setting)."""
+        pruned = 0
+        for name in list(record):
+            if name in wanted:
+                continue
+            try:
+                (target_dir / name).unlink(missing_ok=True)
+                del record[name]
+                pruned += 1
+            except OSError as err:
+                _LOGGER.warning("could not remove %s: %s", name, err)
+        for old_folder, names in list(self._managed.items()):
+            if old_folder == folder or not names:
+                continue
+            old_dir = self.config / "www" / old_folder
+            for name in list(names):
+                try:
+                    (old_dir / name).unlink(missing_ok=True)
+                    pruned += 1
+                except OSError as err:
+                    _LOGGER.warning("could not remove %s/%s: %s", old_folder, name, err)
+            self._managed[old_folder] = {}
+        return pruned
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up from a config entry: watch Scene Studio and copy now."""
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = sync = SceneGallerySync(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_updated))
+    await sync.async_setup()
+    return True
+
+
+async def _updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The folder setting changed: copy into the new folder at once."""
+    if (sync := hass.data.get(DOMAIN, {}).get(entry.entry_id)) is not None:
+        sync._schedule(0)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if (sync := hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)) is not None:
+        await sync.async_unload()
+    return True

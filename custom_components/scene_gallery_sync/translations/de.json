@@ -1,0 +1,32 @@
+{
+    "config": {
+        "abort": {
+            "single_instance": "Nur eine Konfiguration von Scene Gallery Sync ist nötig."
+        },
+        "error": {
+            "invalid_folder": "Nur Buchstaben, Ziffern, Punkte, Binde- und Unterstriche."
+        },
+        "step": {
+            "user": {
+                "title": "Scene Gallery Sync",
+                "description": "Kopiert die Voreinstellungsbilder der gespeicherten Szenen von Scene Studio nach www/, wo ein Tessera-Display sie unter /local/ findet. Der Ordner muss derselbe sein wie die Bildordner-Option der Kachel.",
+                "data": {
+                    "folder": "Ordner unter www/"
+                }
+            }
+        }
+    },
+    "options": {
+        "error": {
+            "invalid_folder": "Nur Buchstaben, Ziffern, Punkte, Binde- und Unterstriche."
+        },
+        "step": {
+            "init": {
+                "title": "Scene Gallery Sync",
+                "data": {
+                    "folder": "Ordner unter www/"
+                }
+            }
+        }
+    }
+}

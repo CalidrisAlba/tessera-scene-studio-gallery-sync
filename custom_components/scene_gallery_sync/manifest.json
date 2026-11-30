@@ -1,0 +1,13 @@
+{
+    "domain": "scene_gallery_sync",
+    "name": "Scene Gallery Sync",
+    "codeowners": [
+        "@CalidrisAlba"
+    ],
+    "config_flow": true,
+    "documentation": "https://github.com/CalidrisAlba/tessera-scene-studio-gallery-sync",
+    "iot_class": "local_push",
+    "issue_tracker": "https://github.com/CalidrisAlba/tessera-scene-studio-gallery-sync/issues",
+    "single_config_entry": true,
+    "version": "0.1.0"
+}

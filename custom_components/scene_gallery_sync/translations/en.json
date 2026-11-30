@@ -1,0 +1,32 @@
+{
+    "config": {
+        "abort": {
+            "single_instance": "Only one configuration of Scene Gallery Sync is needed."
+        },
+        "error": {
+            "invalid_folder": "Letters, digits, dots, dashes and underscores only."
+        },
+        "step": {
+            "user": {
+                "title": "Scene Gallery Sync",
+                "description": "Copies the preset pictures of Scene Studio's saved scenes to www/, where a Tessera screen finds them under /local/. The folder must be the one the tile's Picture folder option says.",
+                "data": {
+                    "folder": "Folder under www/"
+                }
+            }
+        }
+    },
+    "options": {
+        "error": {
+            "invalid_folder": "Letters, digits, dots, dashes and underscores only."
+        },
+        "step": {
+            "init": {
+                "title": "Scene Gallery Sync",
+                "data": {
+                    "folder": "Folder under www/"
+                }
+            }
+        }
+    }
+}
