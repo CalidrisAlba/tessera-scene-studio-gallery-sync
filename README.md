@@ -3,31 +3,45 @@
 A small [Home Assistant](https://www.home-assistant.io) integration that keeps the preset pictures
 of [Scene Studio](https://github.com/andrejem/scene-studio)'s saved scenes where a
 [Tessera](https://github.com/MaxGramser/homeassistant_espscreen) screen finds them, with nothing to
-run by hand: it fills the picture folder of the
+run by hand: it fills the pictures of the
 [**Scene gallery** tile](https://github.com/CalidrisAlba/tessera-scene-studio-gallery).
 
 Tessera screens may only show pictures Home Assistant itself serves (`/local/`, `/api/image/serve/`,
-`/api/image_proxy/`) and refuse Scene Studio's own addresses. This integration copies each saved
-scene's preset picture to
+`/api/image_proxy/`) and refuse Scene Studio's own addresses. This integration offers each saved
+scene's preset picture in two ways:
 
 ```
 <config>/www/<folder>/<scene object id>.jpeg
 ```
 
-(the tile's *Picture folder* option says the same `<folder>`, `scene-gallery` by default), so the
-[Scene gallery tile](https://github.com/CalidrisAlba/tessera-scene-studio-gallery) shows it at
-`/local/<folder>/<scene>.jpeg`.
+copied there, for the tile's `/local/` route, and
+
+```
+image.<scene object id>
+```
+
+an image entity per scene, serving the preset picture at
+`/api/image_proxy/image.<scene object id>`, nothing copied for it.
+
+**Which one the tile needs:** under the Tessera *add-on* (HAOS, Supervised) the app fetches
+pictures through the Supervisor's proxy, which passes paths under `/api/` alone, so `/local/...`
+never arrives and the add-on's log shows a 404 for `http://supervisor/core/local/...`. There the
+tile's **Image entities** option has to be on. A Tessera running from
+[Docker Compose](https://github.com/MaxGramser/homeassistant_espscreen/blob/main/docs/DOCKER.md)
+talks to Home Assistant directly and can use either route.
 
 ## What it does
 
-- Copies the pictures once Home Assistant has started.
-- Copies again when a scene entity is added or removed, and within about a minute after Scene
+- Copies the pictures to `www/` once Home Assistant has started.
+- Creates one `image.<scene object id>` entity per scene with a preset picture, and keeps both
+  in step: again when a scene entity is added or removed, and within about a minute after Scene
   Studio's files change (a scene saved, an image replaced in the panel) or when the folder option
   changes.
-- Converts pictures that are not JPEG (the panel's PNG uploads) and brings them down to a
-  key-sized 640 pixels.
-- Removes only files it wrote itself, when their scene is gone or renamed or the folder changed.
-- Offers the `scene_gallery_sync.run` service to copy at once.
+- Converts copied pictures that are not JPEG (the panel's PNG uploads) and brings them down to a
+  key-sized 640 pixels; the image entities serve Scene Studio's own files as they are.
+- Removes only files and entities it created itself, when their scene is gone or renamed or the
+  folder changed.
+- Offers the `scene_gallery_sync.run` service to sync at once.
 
 Scene Studio is read, never changed. Nothing of the tile is configured here: the folder option has
 to agree with the tile's *Picture folder* option, that is all.
@@ -46,11 +60,12 @@ By hand: copy `custom_components/scene_gallery_sync/` to `<config>/custom_compon
 Home Assistant, then Settings → Devices & services → *Add integration* → **Scene Gallery Sync**.
 
 For a sync without Home Assistant running (a new installation, offline) the plugin's repository
-also carries the standalone script `scripts/sync_scene_images.py`, which does the same from a
+also carries the standalone script `scripts/sync_scene_images.py`, which copies to `www/` from a
 shell.
 
-`test/test_sync.py` exercises the copy logic against a made-up config directory, with Home
-Assistant and Pillow stubbed, so it runs anywhere: `python3 test/test_sync.py`.
+`test/test_sync.py` exercises the copy logic and the image entities against a made-up config
+directory, with Home Assistant and Pillow stubbed, so it runs anywhere:
+`python3 test/test_sync.py`.
 
 ## With thanks
 

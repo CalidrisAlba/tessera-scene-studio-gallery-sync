@@ -1,15 +1,21 @@
-"""Scene Gallery Sync: copies Scene Studio's preset pictures to Home Assistant's /local/ folder.
+"""Scene Gallery Sync: the preset pictures of Scene Studio's scenes where a Tessera screen finds
+them.
 
 The Tessera "Scene gallery" tile shows a room's scenes as keys with their pictures, but a screen
 may only show pictures Home Assistant itself serves (/local/, /api/image/serve/, /api/image_proxy/)
 and refuses Scene Studio's own addresses (/api/scene_studio/...). This integration puts each saved
-scene's preset picture where the tile finds it:
+scene's preset picture where the tile finds it, in two ways:
 
     <config>/www/<folder>/<object id>.jpeg
+        copied, for the tile's /local/ route (a stand-alone Tessera, running from Docker Compose).
+    image.<object id>
+        an image entity per scene, serving Scene Studio's file directly at
+        /api/image_proxy/image.<object id> — the address that passes the add-on's Supervisor
+        proxy, where /local/ cannot reach it. The tile's "Image entities" option uses them.
 
-The pictures are copied when Home Assistant starts, when a scene entity is added or removed, and
+Both are kept in step when Home Assistant starts, when a scene entity is added or removed, and
 about once a minute after Scene Studio's files change, so nothing has to be run by hand. The
-`scene_gallery_sync.run` service copies again at once. Only files this integration wrote are
+`scene_gallery_sync.run` service syncs again at once. Only files this integration wrote are
 ever removed again (when their scene is gone or renamed, or the folder changes).
 """
 
@@ -28,7 +34,7 @@ from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .const import DEFAULT_FOLDER, DOMAIN, FOLDER_OK
+from .const import DEFAULT_FOLDER, DOMAIN, FOLDER_OK, PICTURE_PREFIX
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -116,7 +122,8 @@ def _write_picture(source: Path, target: Path) -> None:
 
 
 class SceneGallerySync:
-    """One config entry: watches Scene Studio and keeps the pictures in the tile's folder."""
+    """One config entry: watches Scene Studio and keeps the pictures where the tile finds
+    them, as files under /local/ and as image entities."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
@@ -127,6 +134,7 @@ class SceneGallerySync:
         self._managed: dict[str, dict] = {}  # folder -> {file name: [source mtime, source size]}
         self._finger: tuple | None = None
         self._cancel_debounce = None
+        self._pictures = None            # the image entities (image.py), set when they load
         self._unsubscribe: list = []
 
     # ---- Setup and teardown ----
@@ -153,6 +161,11 @@ class SceneGallerySync:
         if self._cancel_debounce:
             self._cancel_debounce()
             self._cancel_debounce = None
+
+    @callback
+    def set_picture_platform(self, pictures) -> None:
+        """The image entities of this entry (image.py); every sync keeps them in step."""
+        self._pictures = pictures
 
     @callback
     def _started(self, *args) -> None:
@@ -207,10 +220,10 @@ class SceneGallerySync:
         self.hass.async_create_task(self.async_sync())
 
     async def _service(self, call: ServiceCall) -> None:
-        """The run service: copy at once."""
+        """The run service: sync at once."""
         await self.async_sync()
 
-    # ---- The copy ----
+    # ---- The sync ----
 
     def folder(self) -> str:
         """The folder under www/, the tile's "Picture folder" option."""
@@ -220,7 +233,8 @@ class SceneGallerySync:
         return DEFAULT_FOLDER
 
     async def async_sync(self) -> None:
-        """One copy, at once: the scenes' entities from the registry, the files in the executor."""
+        """One sync, at once: the scenes' entities from the registry, the files in the
+        executor, the picture entities in step."""
         registry = er.async_get(self.hass)
         entities = {
             entry.unique_id[len(SCENE_PREFIX):]: entry.entity_id
@@ -228,24 +242,31 @@ class SceneGallerySync:
             if entry.entity_id.startswith("scene.")
             and (entry.unique_id or "").startswith(SCENE_PREFIX)
         }
-        copied, unchanged, broken, pruned = await self.hass.async_add_executor_job(
+        copied, unchanged, broken, pruned, pictures = await self.hass.async_add_executor_job(
             self._sync, entities
         )
+        if self._pictures is not None:
+            await self._pictures.reconcile(pictures)
         await self._store.async_save({"managed": self._managed})
         self._finger = await self.hass.async_add_executor_job(self._fingerprint)
         if copied or broken or pruned:
             _LOGGER.info(
                 "copied %d, %d unchanged, %d without a picture, %d removed; the tile finds "
-                "them at /local/%s/<scene>.jpeg",
+                "them at /local/%s/<scene>.jpeg and as image entities at "
+                "/api/image_proxy/image.<scene>",
                 copied, unchanged, broken, pruned, self.folder(),
             )
 
-    def _sync(self, entities: dict[str, str]) -> tuple[int, int, int, int]:
+    def _sync(self, entities: dict[str, str]) -> tuple[int, int, int, int, list[dict]]:
+        """One copy and the list of the scenes' pictures (unique id, object id, name, file),
+        in the executor: a scene with a preset picture gets a file under /local/ and an image
+        entity, whether or not the copy worked."""
         folder = self.folder()
         target_dir = self.config / "www" / folder
         scenes = _saved_scenes(self.config)
         images = _preset_images(self.studio)
         copied = unchanged = broken = 0
+        pictures: list[dict] = []
         # What a folder manages: file name -> the source picture's [mtime, size] it was copied
         # from, kept in the integration's own storage; a copy of the same source is none.
         record: dict = self._managed.setdefault(folder, {})
@@ -263,7 +284,14 @@ class SceneGallerySync:
                 _LOGGER.warning("no picture for %r; the tile shows its name only", str(name))
                 broken += 1
                 continue
-            target = target_dir / (entity_id[len("scene."):] + ".jpeg")
+            object_id = entity_id[len("scene."):]
+            pictures.append({
+                "unique_id": PICTURE_PREFIX + entity_id,
+                "object_id": object_id,
+                "name": str(name),
+                "path": source,
+            })
+            target = target_dir / (object_id + ".jpeg")
             wanted.add(target.name)
             try:
                 info = source.stat()
@@ -279,7 +307,7 @@ class SceneGallerySync:
                 _LOGGER.warning("could not copy %r: %s", str(name), err)
                 broken += 1
         pruned = self._prune(folder, target_dir, record, wanted)
-        return copied, unchanged, broken, pruned
+        return copied, unchanged, broken, pruned, pictures
 
     def _prune(self, folder: str, target_dir: Path, record: dict, wanted: set[str]) -> int:
         """Takes only this integration's own files away: of the folder it manages, the ones no
@@ -309,7 +337,7 @@ class SceneGallerySync:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up from a config entry: watch Scene Studio and copy now."""
+    """Set up from a config entry: watch Scene Studio and sync now."""
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = sync = SceneGallerySync(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_updated))
     await sync.async_setup()
@@ -317,7 +345,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """The folder setting changed: copy into the new folder at once."""
+    """The folder setting changed: sync into the new folder at once."""
     if (sync := hass.data.get(DOMAIN, {}).get(entry.entry_id)) is not None:
         sync._schedule(0)
 
