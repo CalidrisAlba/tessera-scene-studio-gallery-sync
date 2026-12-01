@@ -31,6 +31,12 @@ class _Callback:
         return fn
 
 
+class _Platform:
+    """homeassistant.const.Platform: the enum of the platform names, as far as used."""
+
+    IMAGE = "image"
+
+
 class _Img:
     def __init__(self):
         self.size = (100, 60)
@@ -93,7 +99,7 @@ mod("PIL.Image", open=lambda path: _Img())
 mod("homeassistant")
 mod("homeassistant.config_entries", ConfigEntry=object)
 # as in the real homeassistant.const: no EVENT_ENTITY_REGISTRY_UPDATED here
-mod("homeassistant.const", EVENT_HOMEASSISTANT_STARTED="start")
+mod("homeassistant.const", EVENT_HOMEASSISTANT_STARTED="start", Platform=_Platform)
 mod("homeassistant.core", Event=object, HomeAssistant=object, ServiceCall=object,
     callback=_Callback())
 mod("homeassistant.helpers")
@@ -167,6 +173,13 @@ ENTITIES = {"s1": "scene.cozy_room", "s2": "scene.bright_room", "s3": "scene.my_
 class Entry:
     data = {"folder": "scene-gallery"}
     options = {}
+    entry_id = "test_entry"
+
+    def async_on_unload(self, fn):
+        pass
+
+    def add_update_listener(self, fn):
+        pass
 
 
 class Config:
@@ -338,11 +351,29 @@ class Registry:
 _REGISTRY["value"] = Registry(ENTITIES)
 
 
+class ConfigEntries:
+    """Home Assistant's config manager as far as the integration touches it: the entry's
+    platforms are forwarded on setup and unloaded on unload (nothing sets them up alone)."""
+
+    def __init__(self):
+        self.forwarded = []
+        self.unloaded = []
+
+    async def async_forward_entry_setups(self, entry, platforms):
+        self.forwarded.append(tuple(platforms))
+
+    async def async_unload_platforms(self, hass, entry, platforms):
+        self.unloaded.append(tuple(platforms))
+        return True
+
+
 class SetupHass:
     config = Config()
     is_running = True
     bus = Bus()
     services = Services()
+    data = {}
+    config_entries = ConfigEntries()
 
     async def async_add_executor_job(self, fn, *args):
         return fn(*args)
@@ -386,6 +417,22 @@ check("entry removed: picture gone",
       (ROOT / "www" / "gallery2" / "cozy_room.jpeg").is_file(), False)
 check("entry removed: folder and note gone", (ROOT / "www" / "gallery2").is_dir(), False)
 check("entry removed: record cleared", _Store.DATA.get("scene_gallery_sync"), {"managed": {}})
+
+
+# the entry's own hooks: Home Assistant never sets an integration's platforms up alone, so
+# the entry has to forward to the image platform (nothing else makes the entities appear)
+async def exercise_entry_hooks():
+    ok = await sgs.async_setup_entry(SetupHass(), Entry())
+    back = await sgs.async_unload_entry(SetupHass(), Entry())
+    return ok, back
+
+
+ok, back = asyncio.run(exercise_entry_hooks())
+check("entry sets up and unloads", (ok, back), (True, True))
+check("entry forwards to the image platform",
+      SetupHass.config_entries.forwarded, [("image",)])
+check("unload takes the image platform down",
+      SetupHass.config_entries.unloaded, [("image",)])
 
 print()
 print("FAILURES:" if fails else "ALL OK")

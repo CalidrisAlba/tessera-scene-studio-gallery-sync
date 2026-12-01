@@ -29,7 +29,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
@@ -46,6 +46,7 @@ DEBOUNCE = 10.0               # seconds a burst of changes waits to become one c
 MAX_SIDE = 640                # pixels; a screen asks for a key-sized picture, larger buys nothing
 JPEG_MAGIC = b"\xff\xd8\xff"
 SCENE_PREFIX = "saved_scene_"
+PLATFORMS = [Platform.IMAGE]  # image.py: the picture entities; the entry is forwarded to it
 
 # The note the folder under www/ carries, so whoever finds it knows what it belongs to. It is
 # looked for on every sync and written only when it is not there.
@@ -381,10 +382,16 @@ class SceneGallerySync:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up from a config entry: watch Scene Studio and sync now."""
+    """Set up from a config entry: watch Scene Studio and sync now.
+
+    The entry is forwarded to the image platform (image.py): Home Assistant never sets an
+    integration's platforms up on its own, and without the forward the picture entities
+    simply never come (nothing fails, nothing is logged).
+    """
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = sync = SceneGallerySync(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_updated))
     await sync.async_setup()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
@@ -395,9 +402,11 @@ async def _updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Take the image platform down with the entry (a reload sets it up again after)."""
+    unloaded = await hass.config_entries.async_unload_platforms(hass, entry, PLATFORMS)
     if (sync := hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)) is not None:
         await sync.async_unload()
-    return True
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
