@@ -22,7 +22,7 @@ short note in the folder says the same for whoever finds it first).
 
 With the "Lights-off keys" setting on, every saved scene also gets a scene entity that turns
 exactly its lights off (scene.<scene>_off), and the tile gets a single off key (scene.gallery_off)
-for the scene that ran last; scene.py says the rest.
+for the lights of every scene that ran since it last did; scene.py says the rest.
 """
 
 from __future__ import annotations

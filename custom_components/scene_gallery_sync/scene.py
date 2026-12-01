@@ -8,9 +8,10 @@ puts that knowledge where the state is, as scene entities, so they fit into the 
         one per saved scene: turns exactly that scene's lights off, and ends the dynamic or
         music scene on them first (Scene Studio keeps setting the lights while it runs).
     scene.gallery_off
-        a single off key for the tile: forwards to the scene that ran last, so whichever scene
-        is showing, one tap turns its lights off. When no scene ever ran it turns the lights
-        of all synced scenes off.
+        a single off key for the tile: turns the lights of every scene that ran since this key
+        last did, so scenes whose lights do not overlap leave nothing on. Nothing ran since
+        (or no scene ever ran) and the lights of all synced scenes go off, so a second tap
+        leaves nothing on.
 
 Which lights, and what to leave out, is read from Scene Studio's storage when the entity runs,
 so a scene edited in the panel turns the right lights off without waiting for a sync. The
@@ -20,6 +21,7 @@ entities come and go with the integration's "Lights-off keys" setting and with t
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.scene import Scene
@@ -107,7 +109,13 @@ class SceneOff(Scene):
 
 
 class SceneOffAlias(Scene):
-    """The one off key of the tile: the lights of the scene that ran last."""
+    """The one off key of the tile: the lights of every scene that ran since the key last did.
+
+    Home Assistant writes the moment a scene ran into its state, and this key's own state says
+    when it last turned lights off. Whatever ran in between goes off, so scenes whose lights do
+    not overlap leave nothing on; nothing ran since (or no scene ever ran), and every synced
+    scene's lights go off, so a second tap leaves nothing on.
+    """
 
     _attr_should_poll = False
     _attr_icon = "mdi:lightbulb-off"
@@ -118,6 +126,7 @@ class SceneOffAlias(Scene):
         self.object_id = "gallery_off"
         self._attr_unique_id = ALIAS_UNIQUE_ID
         self._attr_name = name
+        self._last_run: datetime | None = None
 
     @property
     def suggested_object_id(self) -> str | None:
@@ -131,28 +140,40 @@ class SceneOffAlias(Scene):
         self._attr_name = name
         return True
 
+    async def async_internal_added_to_hass(self) -> None:
+        """The key's own last run, restored with its state: the scene base keeps the moment it
+        ran, and Home Assistant gives it back after a restart."""
+        await super().async_internal_added_to_hass()
+        self._last_run = dt_util.parse_datetime(self.state) if self.state else None
+
     async def async_activate(self, **kwargs: Any) -> None:
-        """The scene that ran last, by Scene Studio's entities' states (Home Assistant writes
-        the time into a scene entity's state when it runs); none ever ran, every synced
-        scene's lights go off."""
+        """The scenes that ran since this key last did (Home Assistant writes the moment a
+        scene ran into its state; the key's own state says when it last ran): their lights
+        off, each with its dynamic scene ended first. Nothing ran since (or no scene ever
+        ran), and the lights of every synced scene go off."""
+        # The scene base has already written this tap's moment into the state; it is the next
+        # tap's cutoff, and what the key had is this tap's.
+        self._last_run, cutoff = dt_util.parse_datetime(self.state), self._last_run
         scenes = await self._sync.async_read_scenes()
         if not scenes:
             _LOGGER.warning("no saved scenes; the off key does nothing")
             return
         entities = self._sync.scene_entities()
-        best: dict | None = None
-        best_when = None
+        ran: list[tuple[dict, datetime]] = []
         for scene in scenes:
             entity_id = entities.get(str(scene.get("id") or ""))
             state = self.hass.states.get(entity_id) if entity_id else None
             when = dt_util.parse_datetime(state.state) if state and state.state else None
-            if when is not None and (best_when is None or when > best_when):
-                best, best_when = scene, when
-        if best is not None:
-            _LOGGER.info("off: the scene that ran last is %r", str(best.get("name") or ""))
-            await async_turn_scene_lights_off(self.hass, best)
+            if when is not None:
+                ran.append((scene, when))
+        due = [scene for scene, when in ran if cutoff is None or when > cutoff]
+        if due:
+            _LOGGER.info("off: %d scene(s) ran since the key last did", len(due))
+            for scene in due:
+                await async_turn_scene_lights_off(self.hass, scene)
             return
-        _LOGGER.info("no scene has run; the lights of all %d synced scenes go off", len(scenes))
+        _LOGGER.info("no scene ran since the key last did; "
+                     "the lights of all %d synced scenes go off", len(scenes))
         for scene in scenes:
             await async_turn_scene_lights_off(self.hass, scene)
 

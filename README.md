@@ -38,7 +38,7 @@ talks to Home Assistant directly and can use either route.
   Studio's files change (a scene saved, an image replaced in the panel) or when the folder option
   changes.
 - With *Lights-off keys* on: one `scene.<scene>_off` entity per scene, and `scene.gallery_off`
-  for the tile, the off key of whichever scene ran last (see below).
+  for the tile, the off key of every scene that ran since it last did (see below).
 - Converts copied pictures that are not JPEG (the panel's PNG uploads) and brings them down to a
   key-sized 640 pixels; the image entities serve Scene Studio's own files as they are.
 - Removes only files and entities it created itself, when their scene is gone or renamed, when
@@ -61,10 +61,11 @@ integration adds that knowledge as scene entities, which fit straight into the t
   cycling scene cannot switch them back on), then turns the lights off — the scene's own targets,
   groups resolved, its *Don't control* lights left alone. Which lights, is read fresh from Scene
   Studio when the key runs.
-- `scene.gallery_off` — the single off key for the tile: it forwards to the scene that ran last
-  (Home Assistant writes the time into a scene entity's state when it runs), so whichever scene
-  is showing, one tap turns its lights off. When no scene has ever run, it turns the lights of
-  all synced scenes off.
+- `scene.gallery_off` — the single off key for the tile: it turns the lights of every scene
+  that ran since this key last did (Home Assistant writes the time into a scene entity's state
+  when it runs, and the key's own state says when it last turned lights off), so scenes whose
+  lights do not overlap leave nothing on. Nothing ran since — a second tap — or no scene ever
+  ran, and the lights of all synced scenes go off.
 
 Add `scene.gallery_off` to the tile like any other scene (a slot in the tile's options, or the
 tile's own entity). The per-scene `..._off` entities are there too, for anyone who wants a key

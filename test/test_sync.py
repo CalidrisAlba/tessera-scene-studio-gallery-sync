@@ -104,23 +104,43 @@ class _ImageEntity:
 
 class _SceneEntity:
     """The scene platform's base class: an Entity, whose suggested_object_id is a read-only
-    property in Home Assistant (an assignment fails the way it would on a real install)."""
+    property in Home Assistant (an assignment fails the way it would on a real install). The
+    service calls _async_activate, which records the moment of the run into .state before the
+    scene's own async_activate runs, and async_internal_added_to_hass restores it after a
+    restart, as the real Scene base does."""
 
     def __init__(self):
         self.hass = None
         self.entity_id = None
         self._attr_unique_id = None
         self._attr_name = None
+        self._activated = None
 
     @property
     def suggested_object_id(self):
         return None
+
+    @property
+    def state(self):
+        return self._activated
 
     def async_write_ha_state(self):
         pass
 
     async def async_remove(self):
         pass
+
+    async def async_get_last_state(self):
+        return getattr(self, "restored_state", None)
+
+    async def async_internal_added_to_hass(self):
+        last = await self.async_get_last_state()
+        self._activated = getattr(last, "state", None)
+
+    async def _async_activate(self, **kwargs):
+        self._activated = _datetime.datetime.now(_datetime.timezone.utc).isoformat()
+        self.async_write_ha_state()
+        await self.async_activate(**kwargs)
 
 
 mod("PIL")
@@ -462,28 +482,64 @@ asyncio.run(entity.async_activate())
 check("scene gone: no call", hass.services.calls, [])
 
 
-# the single key: the scene that ran last
-def alias_call(hass, entities, states):
-    """The alias run with the given entity map and states: what it called."""
+# the single key: every scene that ran since the key last did
+def alias_call(hass, entities, states, ran_before=None):
+    """The alias run with the given entity map and states (ran_before: the moment the key
+    last ran, as a restart would restore it): the entity and what it called."""
     entity = scn.SceneOffAlias(OffSync(SCENES, entities), "Aus")
     entity.hass = hass
+    if ran_before is not None:
+        entity.restored_state = types.SimpleNamespace(state=ran_before)
+        asyncio.run(entity.async_internal_added_to_hass())
     for entity_id, state in states.items():
         hass.state(entity_id, state)
-    asyncio.run(entity.async_activate())
-    return hass.services.calls
+    asyncio.run(entity._async_activate())
+    return entity, hass.services.calls
 
 
+# both scenes ran, the key never did: both go off, each with its stop first
 hass = OffHass()
-calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
-                   {"scene.cozy_room": "2026-11-01T10:00:00+00:00",
-                    "scene.bright_room": "2026-12-01T09:00:00+00:00"})
-check("the newest scene's lights", [c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")],
-      [["light.bright_1"]])
+hass.services.available.add(("scene_studio", "stop_dynamic_scenes_for_targets"))
+hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
+entity, calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                           {"scene.cozy_room": "2026-11-01T10:00:00+00:00",
+                            "scene.bright_room": "2026-12-01T09:00:00+00:00"})
+check("scenes that ran, key never: both lights",
+      sorted(sum((c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")), [])),
+      ["light.bright_1", "light.living_1", "light.living_2", "light.room"])
+check("a stop for each of them",
+      sorted(c[2]["targets"]["entity_id"][0] for c in calls
+             if c[:2] == ("scene_studio", "stop_dynamic_scenes_for_targets")),
+      ["light.bright_1", "light.room"])
+check("the key keeps its own moment", _parse_datetime(entity.state) is not None, True)
 
+# only the scene that ran after the key goes off: the older one was off already
 hass = OffHass()
 hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
-calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
-                   {"scene.cozy_room": "unavailable"})  # nothing ever ran
+_, calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                      {"scene.cozy_room": "2026-11-02T10:00:00+00:00",   # ran after the key
+                       "scene.bright_room": "2026-11-01T09:00:00+00:00"},  # before it
+                      ran_before="2026-11-01T10:00:00+00:00")
+check("the scene that ran since the key",
+      sorted(sum((c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")), [])),
+      ["light.living_1", "light.living_2", "light.room"])
+
+# nothing ran since the key: a second tap, every scene's lights
+hass = OffHass()
+hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
+_, calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                      {"scene.cozy_room": "2026-11-01T10:00:00+00:00",
+                       "scene.bright_room": "2026-12-01T09:00:00+00:00"},
+                      ran_before="2026-12-01T10:00:00+00:00")  # after both of them
+check("a second tap: every scene's lights",
+      sorted(sum((c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")), [])),
+      ["light.bright_1", "light.living_1", "light.living_2", "light.room"])
+
+# no scene ever ran: every scene's lights
+hass = OffHass()
+hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
+_, calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                      {"scene.cozy_room": "unavailable"})
 check("no scene ran: every scene's lights",
       sorted(sum((c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")), [])),
       ["light.bright_1", "light.living_1", "light.living_2", "light.room"])
