@@ -81,11 +81,17 @@ def _track_time_interval(hass, action, interval):
 
 
 class _ImageEntity:
-    """The image platform's base class: its signature is (hass, verify_ssl)."""
+    """The image platform's base class: its signature is (hass, verify_ssl). Entity's
+    suggested_object_id is a read-only property in Home Assistant, so it is here: an
+    assignment to it fails the way it would on a real install."""
 
     def __init__(self, hass, verify_ssl=False):
         self.hass = hass
         self.access_tokens = []
+
+    @property
+    def suggested_object_id(self):
+        return None
 
     def async_write_ha_state(self):
         pass

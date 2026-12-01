@@ -52,7 +52,12 @@ class ScenePicture(ImageEntity):
         self._attr_name = name
         self._attr_content_type = CONTENT_TYPES.get(path.suffix.lower(), "image/jpeg")
         self._attr_image_last_updated = dt_util.utcnow()
-        self.suggested_object_id = object_id  # so its entity id is image.<object id>
+
+    @property
+    def suggested_object_id(self) -> str | None:
+        """The scene's object id, so the entity id is image.<object id>. A property to
+        override, not an attribute to set: Home Assistant's Entity defines it read-only."""
+        return self.object_id
 
     def set_picture(self, name: str, path: Path) -> bool:
         """Another file or name of the same scene's picture; True when something changed."""
