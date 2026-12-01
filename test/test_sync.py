@@ -52,13 +52,18 @@ class _Img:
 
 
 class _Store:
+    """The storage helper as it keeps one record: in memory here, .storage/ on a real one."""
+
+    DATA: dict = {}
+
     def __init__(self, hass, version, key):
-        pass
+        self.key = key
 
     async def async_load(self):
-        return None
+        return _Store.DATA.get(self.key)
 
     async def async_save(self, data):
+        _Store.DATA[self.key] = data
         return None
 
 
@@ -92,8 +97,10 @@ mod("homeassistant.const", EVENT_HOMEASSISTANT_STARTED="start")
 mod("homeassistant.core", Event=object, HomeAssistant=object, ServiceCall=object,
     callback=_Callback())
 mod("homeassistant.helpers")
-# as in the real homeassistant.helpers.entity_registry: the event lives here
-mod("homeassistant.helpers.entity_registry", async_get=lambda hass: None,
+# as in the real homeassistant.helpers.entity_registry: the event lives here; the registry
+# itself is the one defined below (a stub of er.async_get here returns the same object)
+_REGISTRY: dict = {"value": None}
+mod("homeassistant.helpers.entity_registry", async_get=lambda hass: _REGISTRY["value"],
     EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated")
 mod("homeassistant.helpers.event", async_call_later=lambda hass, delay, action: (lambda: None),
     async_track_time_interval=_track_time_interval)
@@ -194,7 +201,10 @@ def check(label, got, want):
 
 print("folder option:", sync.folder())
 check("first sync copies 3", run()[:3], (3, 0, 0))
-check("files there", folder_files(), ["bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
+check("files there", folder_files(),
+      ["README.txt", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
+check("note in the folder", "Scene Gallery Sync"
+      in (ROOT / "www/scene-gallery/README.txt").read_text(), True)
 check("jpeg copied as is",
       (ROOT / "www/scene-gallery/cozy_room.jpeg").read_bytes(), b"\xff\xd8\xff builtin cozy")
 check("png converted", (ROOT / "www/scene-gallery/my_own.jpeg").read_bytes(),
@@ -254,7 +264,7 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
           {"id": "s3", "name": "My own", "preset_id": "custom_1"},
       ]}})
 check("scene gone: one pruned", run()[:4], (0, 2, 0, 1))
-check("pruned from disk", folder_files(), ["cozy_room.jpeg", "my_own.jpeg"])
+check("pruned from disk", folder_files(), ["README.txt", "cozy_room.jpeg", "my_own.jpeg"])
 
 # the folder option changes: the old folder is emptied, the new one filled
 time.sleep(0.01)
@@ -268,8 +278,8 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
       ]}})
 check("new folder: 3 copied, 2 old pruned", run()[:4], (3, 0, 0, 2))
 check("new folder files", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
-check("old folder empty", folder_files(), [])
+      ["README.txt", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
+check("old folder gone with its note", folder_files(), [])
 check("changed source copied again",
       (ROOT / "www/gallery2/cozy_room.jpeg").read_bytes(), b"\xff\xd8\xff builtin cozy v2")
 check("record moved folders", sorted(sync._managed), ["gallery2", "scene-gallery"])
@@ -290,7 +300,7 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
 result = run()
 check("broken counted", (result[0], result[2]), (0, 2))
 check("broken scene file left", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["cozy_room.jpeg"])
+      ["README.txt", "cozy_room.jpeg"])
 check("broken scenes get no picture entity", [p["object_id"] for p in result[4]], ["cozy_room"])
 
 # the setup a config entry goes through: the service, the listeners, the first copy
@@ -320,8 +330,12 @@ class Services:
 
 class Registry:
     def __init__(self, entities):
-        self.entities = {f"scene.{k}": types.SimpleNamespace(
-            entity_id=f"scene.{k}", unique_id=f"saved_scene_{k}") for k in entities}
+        # the entity ids the scenes' unique ids map to, as the real registry holds them
+        self.entities = {entity_id: types.SimpleNamespace(
+            entity_id=entity_id, unique_id=f"saved_scene_{key}") for key, entity_id in entities.items()}
+
+
+_REGISTRY["value"] = Registry(ENTITIES)
 
 
 class SetupHass:
@@ -330,7 +344,7 @@ class SetupHass:
     bus = Bus()
     services = Services()
 
-    def async_add_executor_job(self, fn, *args):
+    async def async_add_executor_job(self, fn, *args):
         return fn(*args)
 
     def async_create_task(self, coro):
@@ -357,7 +371,21 @@ check("service registered", tuple(SetupHass.services.registered),
 check("watches the registry, the clock and the start",
       sorted(SetupHass.bus.listened), ["entity_registry_updated"])
 check("setup does not touch anything yet", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["cozy_room.jpeg"])
+      ["README.txt", "cozy_room.jpeg"])
+
+
+# the entry is removed for good (not a reload): the copied files and the folder go with it
+async def exercise_remove():
+    sync3 = sgs.SceneGallerySync(SetupHass(), Entry())
+    await sync3.async_sync()
+    await sgs.async_remove_entry(SetupHass(), Entry())
+
+
+asyncio.run(exercise_remove())
+check("entry removed: picture gone",
+      (ROOT / "www" / "gallery2" / "cozy_room.jpeg").is_file(), False)
+check("entry removed: folder and note gone", (ROOT / "www" / "gallery2").is_dir(), False)
+check("entry removed: record cleared", _Store.DATA.get("scene_gallery_sync"), {"managed": {}})
 
 print()
 print("FAILURES:" if fails else "ALL OK")

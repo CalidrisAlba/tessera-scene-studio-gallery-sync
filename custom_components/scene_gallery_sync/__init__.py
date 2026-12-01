@@ -15,8 +15,10 @@ scene's preset picture where the tile finds it, in two ways:
 
 Both are kept in step when Home Assistant starts, when a scene entity is added or removed, and
 about once a minute after Scene Studio's files change, so nothing has to be run by hand. The
-`scene_gallery_sync.run` service syncs again at once. Only files this integration wrote are
-ever removed again (when their scene is gone or renamed, or the folder changes).
+`scene_gallery_sync.run` service syncs again at once. Only files this integration wrote are ever
+removed again (when their scene is gone or renamed, when the folder changes, or when the
+integration itself is removed: the entry's removal takes the files and the folder with it, and a
+short note in the folder says the same for whoever finds it first).
 """
 
 from __future__ import annotations
@@ -44,6 +46,18 @@ DEBOUNCE = 10.0               # seconds a burst of changes waits to become one c
 MAX_SIDE = 640                # pixels; a screen asks for a key-sized picture, larger buys nothing
 JPEG_MAGIC = b"\xff\xd8\xff"
 SCENE_PREFIX = "saved_scene_"
+
+# The note the folder under www/ carries, so whoever finds it knows what it belongs to.
+FOLDER_README = "README.txt"
+FOLDER_NOTE = """\
+This folder belongs to the Home Assistant integration "Scene Gallery Sync"
+(custom_components/scene_gallery_sync): it holds the preset pictures of Scene Studio's
+scenes, one <scene>.jpeg per scene, for the "Scene gallery" tile of a Tessera screen.
+
+The integration keeps the files in step with the scenes on its own and takes the folder
+with it when the integration is removed. It is safe to delete this folder whenever the
+integration (or the tile that shows the pictures) is gone for good.
+"""
 
 # The files whose change means a scene's picture may have changed.
 WATCHED = (
@@ -98,6 +112,29 @@ def _resolve_image(studio: Path, img: str) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def _write_readme(directory: Path) -> None:
+    """A short note in the folder, for whoever finds it without knowing what it is."""
+    readme = directory / FOLDER_README
+    try:
+        if not readme.is_file():
+            readme.write_text(FOLDER_NOTE, encoding="utf-8")
+    except OSError:
+        pass  # a folder that cannot hold the note still holds the pictures
+
+
+def _remove_folder_when_empty(directory: Path) -> bool:
+    """Take the folder away when only the note (or nothing) is left in it; files of anyone
+    else keep it standing."""
+    try:
+        if not any(item.name != FOLDER_README for item in directory.iterdir()):
+            (directory / FOLDER_README).unlink(missing_ok=True)
+            directory.rmdir()
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def _write_picture(source: Path, target: Path) -> None:
@@ -306,6 +343,10 @@ class SceneGallerySync:
             except OSError as err:
                 _LOGGER.warning("could not copy %r: %s", str(name), err)
                 broken += 1
+        # The note in the folder, written once (an update from before the note also gets it:
+        # its files are all "unchanged", so the copy above never runs).
+        if target_dir.is_dir():
+            _write_readme(target_dir)
         pruned = self._prune(folder, target_dir, record, wanted)
         return copied, unchanged, broken, pruned, pictures
 
@@ -332,6 +373,7 @@ class SceneGallerySync:
                     pruned += 1
                 except OSError as err:
                     _LOGGER.warning("could not remove %s/%s: %s", old_folder, name, err)
+            _remove_folder_when_empty(old_dir)
             self._managed[old_folder] = {}
         return pruned
 
@@ -354,3 +396,41 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if (sync := hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)) is not None:
         await sync.async_unload()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The entry goes for good (a removal, not a reload): take the files with it.
+
+    A reload never comes here, so the pictures stay while the integration is restarted or its
+    setting changes. Home Assistant removes the image entities by itself; what is ours here is
+    what the record in the integration's own storage names: every file it copied, and the
+    folder with them when nothing of anyone else is in it. The hook runs only while Home
+    Assistant can still import the integration, so remove the entry (Settings → Devices &
+    services) before uninstalling the files; the note in the folder says the rest.
+    """
+    store = Store(hass, STORAGE_VERSION, DOMAIN)
+    data = await store.async_load()
+    managed = data.get("managed") if isinstance(data, dict) else None
+    if not managed:
+        return
+    removed = await hass.async_add_executor_job(
+        _remove_pictures, Path(hass.config.config_dir), managed
+    )
+    await store.async_save({"managed": {}})
+    if removed:
+        _LOGGER.info("the integration goes: %d copied picture(s) removed under www/", removed)
+
+
+def _remove_pictures(config: Path, managed: dict) -> int:
+    """Every recorded file of every managed folder, and the folders when they run empty."""
+    removed = 0
+    for folder, names in managed.items():
+        directory = config / "www" / folder
+        for name in list(names or {}):
+            try:
+                (directory / name).unlink(missing_ok=True)
+                removed += 1
+            except OSError as err:
+                _LOGGER.warning("could not remove %s/%s: %s", folder, name, err)
+        _remove_folder_when_empty(directory)
+    return removed
