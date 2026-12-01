@@ -202,9 +202,9 @@ def check(label, got, want):
 print("folder option:", sync.folder())
 check("first sync copies 3", run()[:3], (3, 0, 0))
 check("files there", folder_files(),
-      ["README.txt", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
+      ["README.md", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
 check("note in the folder", "Scene Gallery Sync"
-      in (ROOT / "www/scene-gallery/README.txt").read_text(), True)
+      in (ROOT / "www/scene-gallery/README.md").read_text(), True)
 check("jpeg copied as is",
       (ROOT / "www/scene-gallery/cozy_room.jpeg").read_bytes(), b"\xff\xd8\xff builtin cozy")
 check("png converted", (ROOT / "www/scene-gallery/my_own.jpeg").read_bytes(),
@@ -264,7 +264,7 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
           {"id": "s3", "name": "My own", "preset_id": "custom_1"},
       ]}})
 check("scene gone: one pruned", run()[:4], (0, 2, 0, 1))
-check("pruned from disk", folder_files(), ["README.txt", "cozy_room.jpeg", "my_own.jpeg"])
+check("pruned from disk", folder_files(), ["README.md", "cozy_room.jpeg", "my_own.jpeg"])
 
 # the folder option changes: the old folder is emptied, the new one filled
 time.sleep(0.01)
@@ -278,7 +278,7 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
       ]}})
 check("new folder: 3 copied, 2 old pruned", run()[:4], (3, 0, 0, 2))
 check("new folder files", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["README.txt", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
+      ["README.md", "bright_room.jpeg", "cozy_room.jpeg", "my_own.jpeg"])
 check("old folder gone with its note", folder_files(), [])
 check("changed source copied again",
       (ROOT / "www/gallery2/cozy_room.jpeg").read_bytes(), b"\xff\xd8\xff builtin cozy v2")
@@ -300,7 +300,7 @@ write(ROOT / ".storage" / "scene_studio.saved_scenes",
 result = run()
 check("broken counted", (result[0], result[2]), (0, 2))
 check("broken scene file left", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["README.txt", "cozy_room.jpeg"])
+      ["README.md", "cozy_room.jpeg"])
 check("broken scenes get no picture entity", [p["object_id"] for p in result[4]], ["cozy_room"])
 
 # the setup a config entry goes through: the service, the listeners, the first copy
@@ -371,7 +371,7 @@ check("service registered", tuple(SetupHass.services.registered),
 check("watches the registry, the clock and the start",
       sorted(SetupHass.bus.listened), ["entity_registry_updated"])
 check("setup does not touch anything yet", sorted(p.name for p in (ROOT / "www" / "gallery2").iterdir()),
-      ["README.txt", "cozy_room.jpeg"])
+      ["README.md", "cozy_room.jpeg"])
 
 
 # the entry is removed for good (not a reload): the copied files and the folder go with it

@@ -47,8 +47,9 @@ MAX_SIDE = 640                # pixels; a screen asks for a key-sized picture, l
 JPEG_MAGIC = b"\xff\xd8\xff"
 SCENE_PREFIX = "saved_scene_"
 
-# The note the folder under www/ carries, so whoever finds it knows what it belongs to.
-FOLDER_README = "README.txt"
+# The note the folder under www/ carries, so whoever finds it knows what it belongs to. It is
+# looked for on every sync and written only when it is not there.
+FOLDER_README = "README.md"
 FOLDER_NOTE = """\
 This folder belongs to the Home Assistant integration "Scene Gallery Sync"
 (custom_components/scene_gallery_sync): it holds the preset pictures of Scene Studio's
@@ -115,7 +116,8 @@ def _resolve_image(studio: Path, img: str) -> Path | None:
 
 
 def _write_readme(directory: Path) -> None:
-    """A short note in the folder, for whoever finds it without knowing what it is."""
+    """A short note in the folder, for whoever finds it without knowing what it is. Written
+    once, never rewritten: the note says what the folder is, not what the sync found."""
     readme = directory / FOLDER_README
     try:
         if not readme.is_file():

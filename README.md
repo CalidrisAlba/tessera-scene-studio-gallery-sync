@@ -41,7 +41,7 @@ talks to Home Assistant directly and can use either route.
   key-sized 640 pixels; the image entities serve Scene Studio's own files as they are.
 - Removes only files and entities it created itself, when their scene is gone or renamed, when
   the folder changed, or when the integration itself is removed: the entry's removal takes the
-  copied files and the folder with it. The folder carries a short `README.txt` saying the same,
+  copied files and the folder with it. The folder carries a short `README.md` saying the same,
   for whoever finds it without knowing what it is.
 - Offers the `scene_gallery_sync.run` service to sync at once.
 
@@ -75,7 +75,7 @@ Remove the integration's entry first (Settings → Devices & services → **Scen
 the trash can, or *Remove integration* during HACS' uninstall): its removal also deletes the
 pictures it copied under `www/` and takes the folder with it, together with its image entities.
 Only when the files are uninstalled before the entry (so the cleanup cannot run any more) is
-anything left behind, and then the folder's `README.txt` says it is safe to delete the folder by
+anything left behind, and then the folder's `README.md` says it is safe to delete the folder by
 hand.
 
 ## With thanks
