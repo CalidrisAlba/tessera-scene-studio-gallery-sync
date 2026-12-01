@@ -9,9 +9,11 @@
         "step": {
             "user": {
                 "title": "Scene Gallery Sync",
-                "description": "Kopiert die Voreinstellungsbilder der gespeicherten Szenen von Scene Studio nach www/, wo ein Tessera-Display sie unter /local/ findet. Der Ordner muss derselbe sein wie die Bildordner-Option der Kachel.",
+                "description": "Kopiert die Voreinstellungsbilder der gespeicherten Szenen von Scene Studio nach www/, wo ein Tessera-Display sie unter /local/ findet. Der Ordner muss derselbe sein wie die Bildordner-Option der Kachel. Die Aus-Schlüssel sind Szenen-Entitäten, die die Lichter einer Szene ausschalten, für die Slots der Kachel.",
                 "data": {
-                    "folder": "Ordner unter www/"
+                    "folder": "Ordner unter www/",
+                    "off": "Aus-Schlüssel",
+                    "off_name": "Wort der Aus-Schlüssel"
                 }
             }
         }
@@ -24,7 +26,9 @@
             "init": {
                 "title": "Scene Gallery Sync",
                 "data": {
-                    "folder": "Ordner unter www/"
+                    "folder": "Ordner unter www/",
+                    "off": "Aus-Schlüssel",
+                    "off_name": "Wort der Aus-Schlüssel"
                 }
             }
         }

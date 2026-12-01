@@ -7,6 +7,7 @@ signature (hass, verify_ssl). An import of something that is not there, or an ar
 wrong place, makes this test fail the same way the integration would on a real install.
 """
 import asyncio
+import datetime as _datetime
 import importlib.util
 import json
 import shutil
@@ -35,6 +36,7 @@ class _Platform:
     """homeassistant.const.Platform: the enum of the platform names, as far as used."""
 
     IMAGE = "image"
+    SCENE = "scene"
 
 
 class _Img:
@@ -100,6 +102,27 @@ class _ImageEntity:
         pass
 
 
+class _SceneEntity:
+    """The scene platform's base class: an Entity, whose suggested_object_id is a read-only
+    property in Home Assistant (an assignment fails the way it would on a real install)."""
+
+    def __init__(self):
+        self.hass = None
+        self.entity_id = None
+        self._attr_unique_id = None
+        self._attr_name = None
+
+    @property
+    def suggested_object_id(self):
+        return None
+
+    def async_write_ha_state(self):
+        pass
+
+    async def async_remove(self):
+        pass
+
+
 mod("PIL")
 mod("PIL.Image", open=lambda path: _Img())
 mod("homeassistant")
@@ -117,10 +140,19 @@ mod("homeassistant.helpers.entity_registry", async_get=lambda hass: _REGISTRY["v
 mod("homeassistant.helpers.event", async_call_later=lambda hass, delay, action: (lambda: None),
     async_track_time_interval=_track_time_interval)
 mod("homeassistant.helpers.storage", Store=_Store)
+def _parse_datetime(value):
+    """HA's dt_util.parse_datetime: None for what is not an ISO time, never an error."""
+    try:
+        return _datetime.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
 mod("homeassistant.util")
-mod("homeassistant.util.dt", utcnow=lambda: None)
+mod("homeassistant.util.dt", utcnow=lambda: None, parse_datetime=_parse_datetime)
 mod("homeassistant.components")
 mod("homeassistant.components.image", ImageEntity=_ImageEntity)
+mod("homeassistant.components.scene", Scene=_SceneEntity)
 
 package = types.ModuleType("scene_gallery_sync")
 package.__path__ = [str(Path(__file__).parent.parent / "custom_components" / "scene_gallery_sync")]
@@ -128,7 +160,7 @@ sys.modules["scene_gallery_sync"] = package
 
 
 def load(name):
-    file = {"": "__init__.py", ".const": "const.py", ".image": "image.py"}[name]
+    file = {"": "__init__.py", ".const": "const.py", ".image": "image.py", ".scene": "scene.py"}[name]
     spec = importlib.util.spec_from_file_location(
         "scene_gallery_sync" + name,
         str(Path(__file__).parent.parent / "custom_components" / "scene_gallery_sync" / file),
@@ -142,6 +174,7 @@ def load(name):
 const = load(".const")
 sgs = load("")
 img = load(".image")
+scn = load(".scene")
 
 
 # ---- A synthetic Home Assistant config directory ----
@@ -309,6 +342,200 @@ time.sleep(0.01)
 write(studio / "userdata" / "custom" / "assets" / "user" / "pic.png", b"png picture v2")
 check("fingerprint sees the change", sync._fingerprint() != before, True)
 
+
+# ---- The lights-off keys ----
+
+# the setting is off by default: no off entities are wanted
+check("off keys off by default", run()[5], [])
+
+# the setting on: scenes with targets, a fresh fixture
+write(ROOT / ".storage" / "scene_studio.saved_scenes",
+      {"version": 1, "data": {"scenes": [
+          {"id": "s1", "name": "Cozy", "preset_id": "p1",
+           "targets": {"entity_id": ["light.room", "group.living"]}, "exclude": ["light.desk"]},
+          {"id": "s2", "name": "Bright", "preset_id": "p2",
+           "targets": {"entity_id": ["light.bright_1"]}},
+      ]}})
+Entry.data = {"folder": "gallery2", "off": True, "off_name": "Aus"}
+offs = run()[5]
+check("off key per scene and the single key",
+      sorted((o["unique_id"], o["object_id"]) for o in offs),
+      [("scene_gallery_sync_off_alias", "gallery_off"),
+       ("scene_gallery_sync_off_s1", "cozy_room_off"),
+       ("scene_gallery_sync_off_s2", "bright_room_off")])
+check("off names", {o["object_id"]: o["name"] for o in offs},
+      {"gallery_off": "Aus", "cozy_room_off": "Cozy Aus", "bright_room_off": "Bright Aus"})
+check("the alias carries no scene of its own",
+      [o["scene_id"] for o in offs if o["object_id"] == "gallery_off"], [None])
+Entry.data = {"folder": "gallery2", "off": False}
+check("the setting off wants none", run()[5], [])
+
+
+class OffSync:
+    """What the off entities ask of the sync: the scenes read fresh, their entities."""
+
+    def __init__(self, scenes, entities=None):
+        self._scenes = scenes
+        self._entities = entities or {}
+
+    async def async_read_scenes(self):
+        return self._scenes
+
+    async def async_read_scene(self, scene_id):
+        return next((s for s in self._scenes if str(s.get("id")) == str(scene_id)), None)
+
+    def scene_entities(self):
+        return self._entities
+
+
+class OffServices:
+    def __init__(self):
+        self.calls = []
+        self.available = set()
+
+    def has_service(self, domain, name):
+        return (domain, name) in self.available
+
+    async def async_call(self, domain, name, data, blocking=False):
+        self.calls.append((domain, name, data))
+
+
+class OffHass:
+    """What the off entities ask of Home Assistant: service calls and group members."""
+
+    def __init__(self):
+        self.services = OffServices()
+        self.states = types.SimpleNamespace(get=lambda entity_id: self._states.get(entity_id))
+        self._states = {}
+
+    def state(self, entity_id, state, members=None):
+        self._states[entity_id] = types.SimpleNamespace(
+            state=state, attributes={"entity_id": members} if members else {})
+
+
+SCENES = [
+    {"id": "s1", "name": "Cozy", "targets": {"entity_id": ["light.room", "group.living"]},
+     "exclude": ["light.desk"]},
+    {"id": "s2", "name": "Bright", "targets": {"entity_id": ["light.bright_1"]}},
+]
+
+
+def scene_off_call(hass):
+    """One off entity run: what it called. Scene Studio there and its group members resolved."""
+    entity = scn.SceneOff(OffSync(SCENES), "s1", "cozy_room_off", "Cozy Aus")
+    entity.hass = hass
+    hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
+    asyncio.run(entity.async_activate())
+    return hass.services.calls
+
+
+hass = OffHass()
+hass.services.available.add(("scene_studio", "stop_dynamic_scenes_for_targets"))
+calls = scene_off_call(hass)
+check("dynamic scenes end first",
+      calls[0][:2], ("scene_studio", "stop_dynamic_scenes_for_targets"))
+check("the scene's own targets go to the stop",
+      calls[0][2], {"targets": SCENES[0]["targets"]})
+check("the lights off, groups resolved, the excluded one alone",
+      calls[1][:2], ("light", "turn_off"))
+check("the right lights", sorted(calls[1][2]["entity_id"]),
+      ["light.living_1", "light.living_2", "light.room"])
+check("two calls, nothing else", len(calls), 2)
+
+hass = OffHass()  # no Scene Studio: the stop is left out, the lights still go off
+calls = scene_off_call(hass)
+check("without Scene Studio: the lights alone",
+      [call[:2] for call in calls], [("light", "turn_off")])
+
+hass = OffHass()  # a scene with no lights: a warning, nothing called
+entity = scn.SceneOff(OffSync([{"id": "s9", "name": "No lights", "targets": {}}]),
+                      "s9", "no_lights_off", "No lights Aus")
+entity.hass = hass
+asyncio.run(entity.async_activate())
+check("no lights: no call", hass.services.calls, [])
+
+# a scene gone from Scene Studio: its off key does nothing
+hass = OffHass()
+entity = scn.SceneOff(OffSync([]), "s1", "cozy_room_off", "Cozy Aus")
+entity.hass = hass
+asyncio.run(entity.async_activate())
+check("scene gone: no call", hass.services.calls, [])
+
+
+# the single key: the scene that ran last
+def alias_call(hass, entities, states):
+    """The alias run with the given entity map and states: what it called."""
+    entity = scn.SceneOffAlias(OffSync(SCENES, entities), "Aus")
+    entity.hass = hass
+    for entity_id, state in states.items():
+        hass.state(entity_id, state)
+    asyncio.run(entity.async_activate())
+    return hass.services.calls
+
+
+hass = OffHass()
+calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                   {"scene.cozy_room": "2026-11-01T10:00:00+00:00",
+                    "scene.bright_room": "2026-12-01T09:00:00+00:00"})
+check("the newest scene's lights", [c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")],
+      [["light.bright_1"]])
+
+hass = OffHass()
+hass.state("group.living", "on", members=["light.living_1", "light.living_2"])
+calls = alias_call(hass, {"s1": "scene.cozy_room", "s2": "scene.bright_room"},
+                   {"scene.cozy_room": "unavailable"})  # nothing ever ran
+check("no scene ran: every scene's lights",
+      sorted(sum((c[2]["entity_id"] for c in calls if c[:2] == ("light", "turn_off")), [])),
+      ["light.bright_1", "light.living_1", "light.living_2", "light.room"])
+
+
+# the object ids the tile needs, and the read-only property that keeps them honest
+entity = scn.SceneOff(OffSync(SCENES), "s1", "cozy_room_off", "Cozy Aus")
+check("off entity's object id", entity.suggested_object_id, "cozy_room_off")
+check("off entity's unique id", entity._attr_unique_id, "scene_gallery_sync_off_s1")
+entity = scn.SceneOffAlias(OffSync(SCENES), "Aus")
+check("the alias's object id", entity.suggested_object_id, "gallery_off")
+check("the alias's unique id", entity._attr_unique_id, "scene_gallery_sync_off_alias")
+try:
+    entity.suggested_object_id = "nope"  # read-only in Home Assistant, so here too
+    check("suggested_object_id stays read-only", False, True)
+except AttributeError:
+    check("suggested_object_id stays read-only", True, True)
+
+
+# the off entities come and go with the scenes and the setting
+class Registry:
+    def __init__(self, entities):
+        # the entity ids the scenes' unique ids map to, as the real registry holds them
+        self.entities = {entity_id: types.SimpleNamespace(
+            entity_id=entity_id, unique_id=f"saved_scene_{key}") for key, entity_id in entities.items()}
+
+
+class Registry2(Registry):
+    def async_get(self, entity_id):
+        return self.entities.get(entity_id)
+
+    def async_remove(self, entity_id):
+        self.entities.pop(entity_id, None)
+
+
+_REGISTRY["value"] = Registry2(ENTITIES)
+offs_platform = scn.SceneOffs(PictureHass(), _add)
+offs_platform._sync = OffSync(SCENES)
+asyncio.run(offs_platform.reconcile(offs_now := [
+    {"unique_id": "scene_gallery_sync_off_s1", "object_id": "cozy_room_off",
+     "name": "Cozy Aus", "scene_id": "s1"},
+    {"unique_id": "scene_gallery_sync_off_alias", "object_id": "gallery_off",
+     "name": "Aus", "scene_id": None},
+]))
+check("off entities added", sorted(type(e).__name__ for e in added[-2:]),
+      ["SceneOff", "SceneOffAlias"])
+asyncio.run(offs_platform.reconcile([offs_now[1]]))
+check("the gone scene's off entity removed", sorted(offs_platform._entities),
+      ["scene_gallery_sync_off_alias"])
+asyncio.run(offs_platform.reconcile([]))
+check("the setting off removes the rest", sorted(offs_platform._entities), [])
+
 # a scene without an entity and one without a picture: warnings, no crash
 write(ROOT / ".storage" / "scene_studio.saved_scenes",
       {"version": 1, "data": {"scenes": [
@@ -345,13 +572,6 @@ class Services:
 
     def async_remove(self, domain, name):
         pass
-
-
-class Registry:
-    def __init__(self, entities):
-        # the entity ids the scenes' unique ids map to, as the real registry holds them
-        self.entities = {entity_id: types.SimpleNamespace(
-            entity_id=entity_id, unique_id=f"saved_scene_{key}") for key, entity_id in entities.items()}
 
 
 _REGISTRY["value"] = Registry(ENTITIES)
@@ -435,10 +655,10 @@ async def exercise_entry_hooks():
 
 ok, back = asyncio.run(exercise_entry_hooks())
 check("entry sets up and unloads", (ok, back), (True, True))
-check("entry forwards to the image platform",
-      SetupHass.config_entries.forwarded, [("image",)])
-check("unload takes the image platform down",
-      SetupHass.config_entries.unloaded, [("image",)])
+check("entry forwards to the image and scene platforms",
+      SetupHass.config_entries.forwarded, [("image", "scene")])
+check("unload takes both platforms down",
+      SetupHass.config_entries.unloaded, [("image", "scene")])
 
 print()
 print("FAILURES:" if fails else "ALL OK")

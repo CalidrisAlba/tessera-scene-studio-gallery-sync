@@ -19,6 +19,10 @@ about once a minute after Scene Studio's files change, so nothing has to be run 
 removed again (when their scene is gone or renamed, when the folder changes, or when the
 integration itself is removed: the entry's removal takes the files and the folder with it, and a
 short note in the folder says the same for whoever finds it first).
+
+With the "Lights-off keys" setting on, every saved scene also gets a scene entity that turns
+exactly its lights off (scene.<scene>_off), and the tile gets a single off key (scene.gallery_off)
+for the scene that ran last; scene.py says the rest.
 """
 
 from __future__ import annotations
@@ -36,7 +40,8 @@ from homeassistant.helpers.entity_registry import EVENT_ENTITY_REGISTRY_UPDATED
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .const import DEFAULT_FOLDER, DOMAIN, FOLDER_OK, PICTURE_PREFIX
+from .const import (ALIAS_UNIQUE_ID, DEFAULT_FOLDER, DEFAULT_OFF_NAME, DOMAIN,
+    FOLDER_OK, OFF_PREFIX, PICTURE_PREFIX, SCENE_PREFIX)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,8 +50,7 @@ POLL = timedelta(seconds=60)  # a look at Scene Studio's files, only their times
 DEBOUNCE = 10.0               # seconds a burst of changes waits to become one copy
 MAX_SIDE = 640                # pixels; a screen asks for a key-sized picture, larger buys nothing
 JPEG_MAGIC = b"\xff\xd8\xff"
-SCENE_PREFIX = "saved_scene_"
-PLATFORMS = [Platform.IMAGE]  # image.py: the picture entities; the entry is forwarded to it
+PLATFORMS = [Platform.IMAGE, Platform.SCENE]  # image.py: the picture entities; scene.py: the off ones
 
 # The note the folder under www/ carries, so whoever finds it knows what it belongs to. It is
 # looked for on every sync and written only when it is not there.
@@ -175,6 +179,7 @@ class SceneGallerySync:
         self._finger: tuple | None = None
         self._cancel_debounce = None
         self._pictures = None            # the image entities (image.py), set when they load
+        self._scenes = None              # the off entities (scene.py), set when they load
         self._unsubscribe: list = []
 
     # ---- Setup and teardown ----
@@ -206,6 +211,11 @@ class SceneGallerySync:
     def set_picture_platform(self, pictures) -> None:
         """The image entities of this entry (image.py); every sync keeps them in step."""
         self._pictures = pictures
+
+    @callback
+    def set_scene_platform(self, scenes) -> None:
+        """The off entities of this entry (scene.py); every sync keeps them in step."""
+        self._scenes = scenes
 
     @callback
     def _started(self, *args) -> None:
@@ -272,21 +282,52 @@ class SceneGallerySync:
                 return str(value).strip()
         return DEFAULT_FOLDER
 
-    async def async_sync(self) -> None:
-        """One sync, at once: the scenes' entities from the registry, the files in the
-        executor, the picture entities in step."""
+    def off_enabled(self) -> bool:
+        """The "Lights-off keys" setting: whether the off entities are wanted at all."""
+        for source in (self.entry.options, self.entry.data):
+            if "off" in source:
+                return bool(source.get("off"))
+        return False
+
+    def off_name(self) -> str:
+        """What the off entities are called ("<scene name> <off name>", the key that alone)."""
+        for source in (self.entry.options, self.entry.data):
+            if (name := str(source.get("off_name") or "").strip()):
+                return name[:64]
+        return DEFAULT_OFF_NAME
+
+    def scene_entities(self) -> dict[str, str]:
+        """Scene Studio's scenes by their id -> their entity id, from the registry."""
         registry = er.async_get(self.hass)
-        entities = {
+        return {
             entry.unique_id[len(SCENE_PREFIX):]: entry.entity_id
             for entry in registry.entities.values()
             if entry.entity_id.startswith("scene.")
             and (entry.unique_id or "").startswith(SCENE_PREFIX)
         }
-        copied, unchanged, broken, pruned, pictures = await self.hass.async_add_executor_job(
+
+    async def async_read_scenes(self) -> list[dict]:
+        """Scene Studio's saved scenes, read fresh (an off key acts on what is there now)."""
+        return await self.hass.async_add_executor_job(_saved_scenes, self.config)
+
+    async def async_read_scene(self, scene_id: str) -> dict | None:
+        """One saved scene by its id, read fresh; None when it is gone."""
+        for scene in await self.async_read_scenes():
+            if str(scene.get("id") or "") == str(scene_id):
+                return scene
+        return None
+
+    async def async_sync(self) -> None:
+        """One sync, at once: the scenes' entities from the registry, the files in the
+        executor, the picture and off entities in step."""
+        entities = self.scene_entities()
+        copied, unchanged, broken, pruned, pictures, offs = await self.hass.async_add_executor_job(
             self._sync, entities
         )
         if self._pictures is not None:
             await self._pictures.reconcile(pictures)
+        if self._scenes is not None:
+            await self._scenes.reconcile(offs)
         await self._store.async_save({"managed": self._managed})
         self._finger = await self.hass.async_add_executor_job(self._fingerprint)
         if copied or broken or pruned:
@@ -297,16 +338,18 @@ class SceneGallerySync:
                 copied, unchanged, broken, pruned, self.folder(),
             )
 
-    def _sync(self, entities: dict[str, str]) -> tuple[int, int, int, int, list[dict]]:
-        """One copy and the list of the scenes' pictures (unique id, object id, name, file),
-        in the executor: a scene with a preset picture gets a file under /local/ and an image
-        entity, whether or not the copy worked."""
+    def _sync(self, entities: dict[str, str]) -> tuple:
+        """One copy and the lists of the scenes' pictures and off keys (unique id, object id,
+        name, file or scene id), in the executor: a scene with a preset picture gets a file
+        under /local/ and an image entity, whether or not the copy worked; with the off setting
+        on, every scene with an entity gets an off entity and the tile gets its single key."""
         folder = self.folder()
         target_dir = self.config / "www" / folder
         scenes = _saved_scenes(self.config)
         images = _preset_images(self.studio)
         copied = unchanged = broken = 0
         pictures: list[dict] = []
+        offs: list[dict] = []
         # What a folder manages: file name -> the source picture's [mtime, size] it was copied
         # from, kept in the integration's own storage; a copy of the same source is none.
         record: dict = self._managed.setdefault(folder, {})
@@ -346,12 +389,34 @@ class SceneGallerySync:
             except OSError as err:
                 _LOGGER.warning("could not copy %r: %s", str(name), err)
                 broken += 1
+        # The off keys, while the setting asks for them: one per scene with an entity (its
+        # object id with _off, its name with the off word), and the single key that the tile
+        # shows, which turns the lights of the scene that ran last off. A scene without a
+        # picture still gets one; a scene without an entity cannot be named.
+        if self.off_enabled():
+            for scene in scenes:
+                entity_id = entities.get(str(scene.get("id") or ""))
+                if not entity_id:
+                    continue
+                name = str(scene.get("name") or scene.get("id") or "")
+                offs.append({
+                    "unique_id": OFF_PREFIX + str(scene.get("id") or ""),
+                    "object_id": entity_id[len("scene."):] + "_off",
+                    "name": f"{name} {self.off_name()}",
+                    "scene_id": str(scene.get("id") or ""),
+                })
+            offs.append({
+                "unique_id": ALIAS_UNIQUE_ID,
+                "object_id": "gallery_off",
+                "name": self.off_name(),
+                "scene_id": None,
+            })
         # The note in the folder, written once (an update from before the note also gets it:
         # its files are all "unchanged", so the copy above never runs).
         if target_dir.is_dir():
             _write_readme(target_dir)
         pruned = self._prune(folder, target_dir, record, wanted)
-        return copied, unchanged, broken, pruned, pictures
+        return copied, unchanged, broken, pruned, pictures, offs
 
     def _prune(self, folder: str, target_dir: Path, record: dict, wanted: set[str]) -> int:
         """Takes only this integration's own files away: of the folder it manages, the ones no
@@ -384,9 +449,9 @@ class SceneGallerySync:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up from a config entry: watch Scene Studio and sync now.
 
-    The entry is forwarded to the image platform (image.py): Home Assistant never sets an
-    integration's platforms up on its own, and without the forward the picture entities
-    simply never come (nothing fails, nothing is logged).
+    The entry is forwarded to its platforms (image.py, scene.py): Home Assistant never sets an
+    integration's platforms up on its own, and without the forward the entities simply never
+    come (nothing fails, nothing is logged).
     """
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = sync = SceneGallerySync(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_updated))

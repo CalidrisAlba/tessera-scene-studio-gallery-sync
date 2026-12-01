@@ -37,6 +37,8 @@ talks to Home Assistant directly and can use either route.
   in step: again when a scene entity is added or removed, and within about a minute after Scene
   Studio's files change (a scene saved, an image replaced in the panel) or when the folder option
   changes.
+- With *Lights-off keys* on: one `scene.<scene>_off` entity per scene, and `scene.gallery_off`
+  for the tile, the off key of whichever scene ran last (see below).
 - Converts copied pictures that are not JPEG (the panel's PNG uploads) and brings them down to a
   key-sized 640 pixels; the image entities serve Scene Studio's own files as they are.
 - Removes only files and entities it created itself, when their scene is gone or renamed, when
@@ -48,6 +50,27 @@ talks to Home Assistant directly and can use either route.
 Scene Studio is read, never changed. Nothing of the tile is configured here: the folder option has
 to agree with the tile's *Picture folder* option, that is all.
 
+## Lights-off keys
+
+A tile can run any Home Assistant action, but it cannot know which lights belong to a scene:
+Scene Studio's scene entities carry no list of their lights. With **Lights-off keys** on, this
+integration adds that knowledge as scene entities, which fit straight into the tile's slots:
+
+- `scene.<scene>_off` — one per saved scene. Turning it on ends the dynamic or music scene on
+  exactly that scene's lights first (Scene Studio's `stop_dynamic_scenes_for_targets`, so a
+  cycling scene cannot switch them back on), then turns the lights off — the scene's own targets,
+  groups resolved, its *Don't control* lights left alone. Which lights, is read fresh from Scene
+  Studio when the key runs.
+- `scene.gallery_off` — the single off key for the tile: it forwards to the scene that ran last
+  (Home Assistant writes the time into a scene entity's state when it runs), so whichever scene
+  is showing, one tap turns its lights off. When no scene has ever run, it turns the lights of
+  all synced scenes off.
+
+Add `scene.gallery_off` to the tile like any other scene (a slot in the tile's options, or the
+tile's own entity). The per-scene `..._off` entities are there too, for anyone who wants a key
+for one scene alone. The **Word of the off keys** setting says what they are called — the single
+key carries it as its name, the per-scene ones as `<scene name> <word>`.
+
 ## Set up
 
 1. Settings → **Marketplace** (HACS before Home Assistant 2026.11): the three dots at the top
@@ -55,8 +78,8 @@ to agree with the tile's *Picture folder* option, that is all.
    `https://github.com/CalidrisAlba/tessera-scene-studio-gallery-sync`, category *Integration*.
 2. Back in the Marketplace, search for "Scene Gallery Sync" and install it; the setup flow starts
    by itself (otherwise Settings → Devices & services → *Add integration* → **Scene Gallery
-   Sync**). The only setting is the folder under `www/`; keep the default unless you changed the
-   tile's *Picture folder* option.
+   Sync**). The settings are the folder under `www/` (keep the default unless you changed the
+   tile's *Picture folder* option) and the lights-off keys of the section above.
 
 By hand: copy `custom_components/scene_gallery_sync/` to `<config>/custom_components/`, restart
 Home Assistant, then Settings → Devices & services → *Add integration* → **Scene Gallery Sync**.

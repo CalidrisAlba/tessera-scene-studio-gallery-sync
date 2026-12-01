@@ -9,9 +9,11 @@
         "step": {
             "user": {
                 "title": "Scene Gallery Sync",
-                "description": "Copies the preset pictures of Scene Studio's saved scenes to www/, where a Tessera screen finds them under /local/. The folder must be the one the tile's Picture folder option says.",
+                "description": "Copies the preset pictures of Scene Studio's saved scenes to www/, where a Tessera screen finds them under /local/. The folder must be the one the tile's Picture folder option says. The lights-off keys are scene entities that turn a scene's lights off, for the tile's slots.",
                 "data": {
-                    "folder": "Folder under www/"
+                    "folder": "Folder under www/",
+                    "off": "Lights-off keys",
+                    "off_name": "Word of the off keys"
                 }
             }
         }
@@ -24,7 +26,9 @@
             "init": {
                 "title": "Scene Gallery Sync",
                 "data": {
-                    "folder": "Folder under www/"
+                    "folder": "Folder under www/",
+                    "off": "Lights-off keys",
+                    "off_name": "Word of the off keys"
                 }
             }
         }
