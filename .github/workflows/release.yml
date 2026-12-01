@@ -1,0 +1,30 @@
+# A release from a release note pushed to .github/releases/: the newest note there makes the
+# release of its version (a tag on the commit the note came with), or updates its notes when the
+# release is already there. Every release this makes is a pre-release, a beta while the manifest
+# says so; take --prerelease away when it does not.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/releases/**']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The newest release note makes the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          note=$(ls .github/releases/v*.md | sort -V | tail -1)
+          version=$(basename "$note" .md)
+          if gh release view "$version" > /dev/null 2>&1; then
+            gh release edit "$version" --latest --notes-file "$note" --prerelease
+          else
+            gh release create "$version" --title "${version#v}" --notes-file "$note" --prerelease
+          fi
